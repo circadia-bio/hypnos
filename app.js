@@ -5,7 +5,7 @@ import { initWelcome } from './welcome.js';
 import { initSettings } from './settings.js';
 import { initTheme } from './theme.js';
 import { VERSION, STAGE } from './version.js';
-import { readHeaderInfo, resolveChannels } from './channels.js';
+import { readHeaderInfo, resolveChannels, clockTime } from './channels.js';
 import { extractChannels } from './edf.js';
 
 // ── Config ────────────────────────────────────────────────────────────────
@@ -46,6 +46,10 @@ const METRICS = [
   ['pct_n3',      'N3',                     '% TST', 'bi-circle-fill', 'N3'],
   ['pct_rem',     'REM',                    '% TST', 'bi-circle-fill', 'REM'],
 ];
+
+// Metrics that show "Not observed" when null (no REM or no N3 epoch in the window); any other
+// null metric is left off the page, as before.
+const SHOW_WHEN_ABSENT = new Set(['rem_lat_min', 'sws_lat_min']);
 
 // ── DOM ───────────────────────────────────────────────────────────────────
 const $ = (sel) => document.querySelector(sel);
@@ -371,19 +375,31 @@ function windowHours(data) {
   return { start: (data.window.first - 1) * epochH, end: data.window.last * epochH };
 }
 
+// The window as clock times, from the recording's start time in the EDF header; null when the
+// header has no valid start time
+function windowClock(data) {
+  const epochS = data.recording.epoch_s;
+  const start = clockTime(fileInfo?.startSec, (data.window.first - 1) * epochS);
+  const end = clockTime(fileInfo?.startSec, data.window.last * epochS);
+  return start && end ? { start, end } : null;
+}
+
 function render(data, fresh = true) {
   // Metric cards
   const grid = $('#metrics-grid');
   grid.innerHTML = '';
   for (const [key, label, unit, icon, stage] of METRICS) {
     const value = data.metrics[key];
-    if (value === null || value === undefined) continue;   // e.g. coarse-only metrics
+    const absent = value === null || value === undefined;
+    if (absent && !SHOW_WHEN_ABSENT.has(key)) continue;
     const card = document.createElement('div');
     card.className = 'marker';
     const tint = stage ? ` style="color:var(${STAGE_VAR[stage]})"` : '';
     card.innerHTML =
       `<p class="marker-label"><i class="bi ${icon}"${tint}></i>${label}</p>` +
-      `<p class="marker-value">${fmt(value)}<span class="marker-unit">${unit}</span></p>`;
+      (absent
+        ? '<p class="marker-value"><span class="marker-unit" style="margin-left:0">Not observed</span></p>'
+        : `<p class="marker-value">${fmt(value)}<span class="marker-unit">${unit}</span></p>`);
     grid.appendChild(card);
   }
 
@@ -392,10 +408,13 @@ function render(data, fresh = true) {
   const totalH = data.recording.n_epochs * (data.recording.epoch_s / 3600);
   const outside = totalH - (win.end - win.start);
   const noSignal = data.no_signal_min ?? 0;
+  const clock = windowClock(data);
   $('#window-note').textContent =
     `${usedChannels?.eeg ? `Staged on ${usedChannels.eeg}. ` : ''}` +
     `Analysis window ${win.start.toFixed(2)} to ${win.end.toFixed(2)} h ` +
+    `of ${(data.recording.duration_h ?? totalH).toFixed(2)} h recorded ` +
     `(${data.window.manual ? 'set manually' : 'automatic'}).` +
+    (clock ? ` Clock time ${clock.start} to ${clock.end}.` : '') +
     (outside > 0.005 ? ` ${outside.toFixed(2)} h outside it are left out.` : '') +
     (noSignal > 0 ? ` ${Math.round(noSignal)} min inside it have no valid EEG and are not staged.` : '') +
     (data.summary_engine ? ` Summary: ${data.summary_engine}.` : '');
@@ -631,9 +650,30 @@ $('#dl-metrics').addEventListener('click', () => {
     eeg_channel: usedChannels?.eeg ?? '',
     window_start_h: win.start.toFixed(4),
     window_end_h: win.end.toFixed(4),
+    staging: 'automatic',
+    model_key: last.model_key,
+    eog_channel: usedChannels?.eog ?? 'none',
+    emg_channel: usedChannels?.emg ?? 'none',
+    epoch_s: last.recording.epoch_s,
+    recording_h: last.recording.duration_h,
+    mrpheus_version: last.mrpheus_version,
+    hypnor_version: last.hypnor_version,
+    summary_engine: last.summary_engine,
+    webr_version: WEBR_URL.match(/\/v([^/]+)\//)?.[1],
+    w_min: last.stage_min.W,
+    n1_min: last.stage_min.N1,
+    n2_min: last.stage_min.N2,
+    n3_min: last.stage_min.N3,
+    rem_min: last.stage_min.REM,
+    no_signal_min: last.no_signal_min,
+    window_start_clock: windowClock(last)?.start,
+    window_end_clock: windowClock(last)?.end,
   };
   const keys = Object.keys(row);
-  download('hypnos_metrics.csv', `${keys.join(',')}\n${keys.map((k) => row[k] ?? '').join(',')}\n`);
+  // A metric that was not observed is NA, not blank; so are package and engine versions that are not known
+  const naKeys = new Set([...Object.keys(last.metrics), 'model_key', 'mrpheus_version', 'hypnor_version',
+                         'webr_version', 'window_start_clock', 'window_end_clock']);
+  download('hypnos_metrics.csv', `${keys.join(',')}\n${keys.map((k) => row[k] ?? (naKeys.has(k) ? 'NA' : '')).join(',')}\n`);
 });
 
 $('#dl-hypnogram').addEventListener('click', () => {

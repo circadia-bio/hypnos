@@ -1,5 +1,6 @@
-# The analysis window runs from the first epoch with a signal to the epoch before the first stretch of
-# at least 60 minutes (120 epochs) with none. Stretches before the first signal do not count.
+# The analysis window runs from the first epoch with a signal to the last epoch with a signal before the
+# first stretch of at least 60 minutes (120 epochs) with none. Stretches before the first signal do not
+# count, and no-signal epochs at the end of the recording are never inside the window, however short.
 
 win <- function(no_signal) {
   w <- hy$.hypnos_auto_window(no_signal)
@@ -20,7 +21,12 @@ test_that("a signal lost for an hour or more ends the window", {
 
 test_that("a shorter loss stays inside the window", {
   expect_equal(win(c(ok(100), lost(119), ok(50))), c(1, 269))     # 119 epochs: one short of an hour
-  expect_equal(win(c(ok(100), lost(30), ok(50), lost(60))), c(1, 240))   # and a short loss at the end too
+  expect_equal(win(c(ok(100), lost(30), ok(50), lost(60))), c(1, 180))   # a short loss inside stays; the trailing one is trimmed
+})
+
+test_that("a trailing loss of any length is outside the window", {
+  expect_equal(win(c(ok(100), lost(90))), c(1, 100))                      # 90 trailing epochs, fewer than 120
+  expect_equal(win(c(ok(100), lost(30), ok(50), lost(90))), c(1, 180))   # an internal short loss stays inside
 })
 
 test_that("a signal that returns after a long loss is not part of the window", {

@@ -193,6 +193,29 @@ test_that("the summary says which engine produced it", {
   expect_match(without_hypnor(metrics_json())$summary_engine, "built-in")
 })
 
+test_that("the result names the classifier used, from the channels that were staged with", {
+  st <- metrics_state()
+  st$channels <- list(eeg = "C4:A1", eog = NA_character_, emg = NA_character_)
+  expect_equal(metrics_json()$model_key, "eeg")
+  st$channels <- list(eeg = "C4:A1", eog = "EOG1", emg = NA_character_)
+  expect_equal(metrics_json()$model_key, "eeg_eog")
+  st$channels <- list(eeg = "C4:A1", eog = "EOG1", emg = "EMG")
+  expect_equal(metrics_json()$model_key, "eeg_eog_emg")
+  metrics_state()                                    # no channels in the state: no key, and no error
+  expect_null(metrics_json()$model_key)
+})
+
+test_that("the result carries the installed mrpheus and hypnoR versions, null when a package is absent", {
+  metrics_state()
+  expect_null(without_hypnor(metrics_json())$hypnor_version)
+  j <- metrics_json()
+  for (p in c("mrpheus", "hypnoR")) {
+    got <- j[[paste0(tolower(p), "_version")]]
+    if (requireNamespace(p, quietly = TRUE)) expect_equal(got, as.character(utils::packageVersion(p)))
+    else expect_null(got)
+  }
+})
+
 test_that("results do not depend on the engine", {
   skip_if_not(hypnor_can_do_it(), "hypnoR with waso_until is not installed")
   metrics_state(); a <- metrics_json()$metrics

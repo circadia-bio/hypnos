@@ -90,3 +90,20 @@ test_that("samples beyond the last whole epoch are ignored", {
   sig <- c(make_signal(), stats::runif(437))
   expect_identical(hy$.hypnos_epoch_state(sig, spe, 12), hy$.hypnos_epoch_state(sig[1:(12 * spe)], spe, 12))
 })
+
+test_that("NA samples do not make an epoch's state NA", {
+  sig <- make_signal()
+  sig[ep(3)][c(5, 6)] <- NA              # a few NA samples in a clean epoch: still ok
+  sig[ep(4)] <- NA                       # no samples at all: flat
+  sig[ep(5)] <- 0                        # a flat epoch ...
+  sig[ep(5)][1:10] <- NA                 # ... stays flat with NA samples in it
+  state <- hy$.hypnos_epoch_state(sig, spe, 12)
+  expect_false(anyNA(state))
+  expect_equal(state[3:5], c("ok", "flat", "flat"))
+})
+
+test_that("a signal shorter than spe * n: the epoch with no samples is flat, a partly present one is judged on what it has", {
+  state <- hy$.hypnos_epoch_state(make_signal()[1:(10 * spe + 300)], spe, 12)
+  expect_false(anyNA(state))
+  expect_equal(state[11:12], c("ok", "flat"))    # epoch 11: 300 noisy samples then NA; epoch 12: all NA
+})

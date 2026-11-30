@@ -130,7 +130,8 @@
 # samples are one value), "clipped" (more than 0.1% of them sit on the channel's
 # highest or lowest value) or "ok". Flat epochs are not staged, and the markers are
 # computed over an analysis window: from the first epoch with a signal to the epoch
-# before the first stretch of 60 minutes of consecutive no-signal epochs.
+# before the first stretch of 60 minutes of consecutive no-signal epochs, moved back to the last
+# epoch with a signal, so no-signal epochs at the end are never inside it.
 
 .hypnos_epoch_state <- function(sig, spe, n, flat_share = 0.5, rail_share = 0.001) {
   hi  <- max(sig, na.rm = TRUE)
@@ -138,9 +139,13 @@
   M   <- matrix(sig[seq_len(spe * n)], nrow = spe)
   # More than half of an epoch's samples equal one value exactly when that value is
   # the epoch's median, so the share of samples equal to the median finds it.
-  med  <- apply(M, 2L, stats::median)
-  flat <- colMeans(M == rep(med, each = spe)) > flat_share
-  rail <- colMeans(M == hi | M == lo) > rail_share
+  # NA samples (a gap, or a signal shorter than spe * n) are left out of the shares; an epoch with
+  # no samples at all is flat, and an undefined rail share counts as ok.
+  med   <- apply(M, 2L, stats::median, na.rm = TRUE)
+  all_na <- colSums(!is.na(M)) == 0L
+  flat  <- all_na | colMeans(M == rep(med, each = spe), na.rm = TRUE) > flat_share
+  rail  <- colMeans(M == hi | M == lo, na.rm = TRUE) > rail_share
+  rail[is.na(rail)] <- FALSE
   ifelse(flat, "flat", ifelse(rail, "clipped", "ok"))
 }
 
@@ -152,6 +157,8 @@
   starts <- ends - r$lengths + 1L
   later_gap <- which(r$values & r$lengths >= gap_epochs & starts > first_ok)
   win_end   <- if (length(later_gap)) starts[later_gap[1L]] - 1L else length(no_signal)
+  with_signal <- which(!no_signal)
+  win_end   <- max(with_signal[with_signal <= win_end])    # trailing no-signal epochs, of any length, are outside
   c(first = first_ok, last = win_end)
 }
 
@@ -320,6 +327,12 @@ hypnos_spectrogram <- function() {
   })
 }
 
+# Installed version of a package as a string, NA when it is not installed.
+.hypnos_pkg_version <- function(pkg) {
+  if (!requireNamespace(pkg, quietly = TRUE)) return(NA_character_)
+  as.character(utils::packageVersion(pkg))
+}
+
 # first and last are epoch numbers of a window the user chose; NULL uses the automatic one.
 hypnos_metrics <- function(first = NULL, last = NULL, epoch_s = 30) {
   psg    <- .hypnos$psg
@@ -338,6 +351,9 @@ hypnos_metrics <- function(first = NULL, last = NULL, epoch_s = 30) {
   summ      <- res$metrics
   stage_min <- vapply(c("W", "N1", "N2", "N3", "REM"),
                       function(s) sum(in_win == s, na.rm = TRUE) * epoch_s / 60, numeric(1))
+  ch        <- .hypnos$channels
+  has       <- function(x) length(x) == 1L && !is.na(x)
+  model_key <- if (is.null(ch)) NA_character_ else .hypnos_model_key(has(ch$eog), has(ch$emg))
 
   out <- list(
     recording = list(
@@ -350,6 +366,9 @@ hypnos_metrics <- function(first = NULL, last = NULL, epoch_s = 30) {
                   auto_first = auto[["first"]], auto_last = auto[["last"]], manual = manual),
     metrics       = summ,
     summary_engine = res$engine,
+    model_key      = model_key,
+    mrpheus_version = .hypnos_pkg_version("mrpheus"),
+    hypnor_version  = .hypnos_pkg_version("hypnoR"),
     stage_min     = as.list(stage_min),
     no_signal_min = summ$no_signal_epochs * epoch_s / 60,
     signal        = .hypnos$state,

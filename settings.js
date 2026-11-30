@@ -67,7 +67,7 @@ export function initSettings({ getContext, apply }) {
     const cur = windowHours(r.window, r.epochS);
     $('set-win-info').textContent =
       `Automatic window: ${hoursText(auto.start)} to ${hoursText(auto.end)} h of ${hoursText(total)} h. ` +
-      'It runs from the first epoch with an EEG signal to the first hour without one.';
+      'It runs from the first epoch with an EEG signal to the last one with a signal before the first hour without one.';
     const custom = ctx.settings.window === 'custom';
     radioCustom.checked = custom;
     radioAuto.checked = !custom;

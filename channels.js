@@ -19,6 +19,7 @@ export async function readHeaderInfo(file) {
   const ns = parseInt(dec.decode(head.slice(252, 256)), 10);
   if (!(ns > 0)) throw new Error('This does not look like an EDF file: no signals were found in its header.');
   const recDur = parseFloat(dec.decode(head.slice(244, 252)));
+  const startSec = parseStartTime(dec.decode(head.slice(176, 184)));      // the starttime field, hh.mm.ss
   const sig = new Uint8Array(await file.slice(256, 256 + ns * 256).arrayBuffer());
 
   const labels = [];
@@ -29,7 +30,25 @@ export async function readHeaderInfo(file) {
     const perRecord = parseInt(dec.decode(sig.slice(ns * 216 + i * 8, ns * 216 + (i + 1) * 8)), 10);
     rates.push(recDur > 0 && perRecord > 0 ? perRecord / recDur : null);
   }
-  return { ns, labels, rates };
+  return { ns, labels, rates, startSec };
+}
+
+// The recording's start time as seconds after midnight, from the "hh.mm.ss" field of the fixed
+// header (some writers use ":"). null when the field is not a valid time, as in some anonymised files.
+export function parseStartTime(text) {
+  const m = /^(\d{2})[.:](\d{2})[.:](\d{2})$/.exec(text.trim());
+  if (!m) return null;
+  const [h, min, s] = m.slice(1).map(Number);
+  return h < 24 && min < 60 && s < 60 ? h * 3600 + min * 60 + s : null;
+}
+
+// The clock time ("hh:mm:ss") `offsetSec` seconds after a start given as seconds after midnight,
+// wrapping past midnight. null when the start is not known.
+export function clockTime(startSec, offsetSec) {
+  if (!Number.isFinite(startSec)) return null;
+  const t = ((Math.round(startSec + offsetSec) % 86400) + 86400) % 86400;
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(Math.floor(t / 3600))}:${p(Math.floor((t % 3600) / 60))}:${p(t % 60)}`;
 }
 
 // Default channels. EEG: a central derivation if there is one (C4, then C3, then Cz), otherwise

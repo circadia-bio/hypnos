@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readHeaderInfo, autoPick, resolveChannels, isAnnotation } from '../../channels.js';
+import { readHeaderInfo, autoPick, resolveChannels, isAnnotation, parseStartTime, clockTime } from '../../channels.js';
 import { buildEdf } from '../helpers/edf.mjs';
 
 const asFile = (bytes) => new File([bytes], 'test.edf');
@@ -47,6 +47,52 @@ test('something that is not an EDF is refused with a clear message', async () =>
     /does not look like an EDF/,
   );
   await assert.rejects(readHeaderInfo(new File([new Uint8Array(10)], 'tiny.bin')), /does not look like an EDF/);
+});
+
+// ── Start time and clock times ────────────────────────────────────────────
+
+// buildEdf writes a start time of 22.00.00; overwrite the 8 bytes of the starttime field
+const withStartTime = (bytes, text) => {
+  const out = bytes.slice();
+  for (let i = 0; i < 8; i++) out[176 + i] = i < text.length ? text.charCodeAt(i) : 32;
+  return out;
+};
+const small = () => buildEdf({ seconds: 5, signals: [{ label: 'C4:A1', rate: 64, samples: flat }] });
+
+test('readHeaderInfo returns the start time as seconds after midnight', async () => {
+  assert.equal((await readHeaderInfo(asFile(small()))).startSec, 22 * 3600);
+  assert.equal((await readHeaderInfo(asFile(withStartTime(small(), '23.59.59')))).startSec, 86399);
+  assert.equal((await readHeaderInfo(asFile(withStartTime(small(), '00.00.00')))).startSec, 0);
+  assert.equal((await readHeaderInfo(asFile(withStartTime(small(), '21.30.15')))).startSec, 21 * 3600 + 30 * 60 + 15);
+});
+
+test('a start time that is blank or not a valid time is null, and the rest of the header still reads', async () => {
+  for (const bad of ['', 'xx.xx.xx', '24.00.00', '12.60.00', '12.00.60', '2200']) {
+    const info = await readHeaderInfo(asFile(withStartTime(small(), bad)));
+    assert.equal(info.startSec, null, `start time "${bad}"`);
+    assert.deepEqual(info.labels, ['C4:A1']);
+  }
+});
+
+test('parseStartTime accepts "." and ":" as separators', () => {
+  assert.equal(parseStartTime('22:30:15'), 22 * 3600 + 30 * 60 + 15);
+  assert.equal(parseStartTime(' 22.30.15 '), 22 * 3600 + 30 * 60 + 15);
+});
+
+test('clockTime adds an offset to the start and wraps past midnight', () => {
+  const start = 22 * 3600;
+  assert.equal(clockTime(start, 0), '22:00:00');
+  assert.equal(clockTime(start, 8.5 * 3600), '06:30:00');                       // into the next day
+  assert.equal(clockTime(start, 2 * 3600), '00:00:00');                         // exactly midnight
+  assert.equal(clockTime(start, 2 * 3600 + 30 * 450), '03:45:00');              // 450 epochs of 30 s
+  assert.equal(clockTime(0, 36 * 3600 + 5), '12:00:05');                       // more than a day later
+  assert.equal(clockTime(start, 0.1 * 3600 + 0.4), '22:06:00');                 // a fractional second is rounded
+});
+
+test('clockTime is null when the start time is not known', () => {
+  assert.equal(clockTime(null, 3600), null);
+  assert.equal(clockTime(undefined, 3600), null);
+  assert.equal(clockTime(NaN, 3600), null);
 });
 
 // ── Default channels ──────────────────────────────────────────────────────
