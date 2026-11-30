@@ -1,6 +1,6 @@
 # 🌙 hypnos <img src="logo.svg" align="right" height="140"/>
 
-**Standard polysomnography metrics from an EDF file, computed entirely in your browser.**
+**Sleep architecture metrics from a polysomnography EDF file, computed entirely in your browser**
 
 [![Live app](https://img.shields.io/badge/app-hypnos.circadia--lab.uk-014370)](https://hypnos.circadia-lab.uk)
 [![Version](https://img.shields.io/badge/version-0.1.0%20beta-fc544a)](./version.js)
@@ -118,6 +118,23 @@ Then open <http://localhost:8000>.
 ### Deploy
 
 hypnos is a static site with no build step. The repository includes a `netlify.toml` that publishes the repository root; on Netlify, leave the build command empty.
+
+---
+
+## 📋 Coverage of the ABS 2024 PSG reporting items
+
+| ABS item | Status in paper | hypnos |
+| --- | --- | --- |
+| TST, sleep latency, REM latency, WASO, sleep efficiency (2.14 to 2.18) | Recommended | Present. Onset is the first non-wake epoch, and WASO counts wake to the end of the window. |
+| Minutes per stage, % of TST (2.19, 2.20) | Recommended | Present, on the page and in the CSV |
+| Total recording time (2.13) | Recommended | Present, in the window note and the CSV |
+| Lights off, lights on (2.11, 2.12) | Recommended | Absent; the analysis window stands in |
+| Staging guideline (2.2), explicit mention of automated analysis (2.22) | Recommended | Present, on the page and in the CSV (`staging`, model key, package versions) |
+| Montage description (2.1) | Recommended | Partial; the CSV holds the EEG, EOG and EMG channels, not the others |
+| Artefact time (2.21) | Optional | Partial; flat epochs only |
+| SpO2 mean, minimum, maximum, time below 90% (7.64 to 7.67) | Recommended | Present when the file has an oximetry channel, over staged sleep; the paper gives no definitions |
+| Arousals, limb movements, respiratory indices, heart rate (the rest of items 3 to 8) | Recommended | Absent |
+| Hypnogram (9.6) | Recommended | Present; the other graphs are absent |
 
 ---
 
