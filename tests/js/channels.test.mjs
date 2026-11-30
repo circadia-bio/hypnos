@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readHeaderInfo, autoPick, resolveChannels, isAnnotation, parseStartTime, clockTime } from '../../channels.js';
+import { readHeaderInfo, autoPick, resolveChannels, isAnnotation, parseStartTime, clockTime, pickSpo2 } from '../../channels.js';
 import { buildEdf } from '../helpers/edf.mjs';
 
 const asFile = (bytes) => new File([bytes], 'test.edf');
@@ -158,4 +158,44 @@ test('resolveChannels: a label that is not in this file falls back to the defaul
 
 test("resolveChannels: 'none' for EEG gives no EEG (the pop-up does not offer it; a run then stops with a message)", () => {
   assert.equal(resolveChannels(info, { eeg: 'none', eog: 'auto', emg: 'auto' }).eeg, null);
+});
+
+// ── The oximetry channel ──────────────────────────────────────────────────
+
+test('readHeaderInfo returns the physical dimension of every signal', async () => {
+  const bytes = buildEdf({
+    seconds: 10,
+    signals: [{ label: 'C4:A1', rate: 256, samples: flat }, { label: 'SpO2', rate: 1, samples: flat }],
+  });
+  const read = await readHeaderInfo(asFile(bytes));
+  assert.deepEqual(read.dims, ['uV', '%']);
+  assert.equal(pickSpo2(read), 'SpO2');
+});
+
+test('pickSpo2 takes the first oximetry label in file order', () => {
+  const i = { labels: ['C4:A1', 'SaO2', 'SpO2'], dims: ['uV', '%', '%'] };
+  assert.equal(pickSpo2(i), 'SaO2');
+});
+
+test('pickSpo2 does not take a plethysmograph waveform', () => {
+  assert.equal(pickSpo2({ labels: ['Pleth', 'SpO2 Pleth', 'Oxim Pleth'], dims: ['', '', ''] }), null);
+  assert.equal(pickSpo2({ labels: ['Pleth', 'SpO2'], dims: ['', '%'] }), 'SpO2');
+});
+
+test('pickSpo2 needs a dimension of % or none', () => {
+  assert.equal(pickSpo2({ labels: ['SpO2'], dims: ['uV'] }), null);
+  assert.equal(pickSpo2({ labels: ['SpO2'], dims: ['%'] }), 'SpO2');
+  assert.equal(pickSpo2({ labels: ['SpO2'], dims: [''] }), 'SpO2');
+  assert.equal(pickSpo2({ labels: ['SpO2'] }), 'SpO2');          // no dimensions known
+});
+
+test('pickSpo2 gives null when the file has no oximetry channel, and ignores an annotations channel', () => {
+  assert.equal(pickSpo2({ labels: ['C4:A1', 'EOG1', 'EMG', 'EDF Annotations'], dims: ['', '', '', ''] }), null);
+});
+
+test('the EEG default and the oximetry pick never share a label', () => {
+  for (const [, labels] of cases) {
+    const spo2 = pickSpo2({ labels });
+    if (spo2) assert.notEqual(autoPick(labels).eeg, spo2);
+  }
 });

@@ -7,6 +7,9 @@ export const isAnnotation = (label) => /annotations/i.test(label);
 // Labels that are oximetry, not EEG, although they contain EEG-like letters ("SpO2" has "O2").
 const NOT_EEG = /spo2|sao2|oxim|pleth|\bsat\b/i;
 
+// Labels that name an oxygen saturation channel. Not `pleth`: a plethysmograph waveform is not a percentage.
+const SPO2 = /spo2|sao2|oxim|\bsat\b/i;
+
 // Is `t` a whole token in the label? "C4:A1" and "EEG C4-A1" have C4; "FC4" and "C45" do not.
 const hasToken = (label, t) => new RegExp(`(^|[^A-Za-z0-9])${t}([^A-Za-z0-9]|$)`, 'i').test(label);
 
@@ -24,13 +27,26 @@ export async function readHeaderInfo(file) {
 
   const labels = [];
   const rates = [];
+  const dims = [];
   for (let i = 0; i < ns; i++) {
     labels.push(dec.decode(sig.slice(i * 16, (i + 1) * 16)).trim());
+    // physical dimension: the third per-signal field, after the labels (16 bytes) and transducers (80)
+    dims.push(dec.decode(sig.slice(ns * 96 + i * 8, ns * 96 + (i + 1) * 8)).trim());
     // samples per record sit after the first eight per-signal fields: ns * 216 bytes in
     const perRecord = parseInt(dec.decode(sig.slice(ns * 216 + i * 8, ns * 216 + (i + 1) * 8)), 10);
     rates.push(recDur > 0 && perRecord > 0 ? perRecord / recDur : null);
   }
-  return { ns, labels, rates, startSec };
+  return { ns, labels, rates, dims, startSec };
+}
+
+// The oximetry channel: the first label that names SpO2, in file order, whose physical dimension
+// is "%" or blank. null when there is none. `info` is what readHeaderInfo() returns.
+export function pickSpo2(info) {
+  return info.labels.find((l, i) => {
+    if (isAnnotation(l) || !SPO2.test(l) || /pleth/i.test(l)) return false;
+    const dim = info.dims?.[i] ?? '';
+    return dim === '' || dim === '%';
+  }) ?? null;
 }
 
 // The recording's start time as seconds after midnight, from the "hh.mm.ss" field of the fixed

@@ -215,6 +215,51 @@
   list(metrics = metrics, engine = paste0("hypnoR ", as.character(utils::packageVersion("hypnoR"))))
 }
 
+# ── SpO2 ──────────────────────────────────────────────────────────────────────────────────────
+# Mean, minimum, maximum and time below 90 % are taken over the staged sleep of the analysis
+# window. A sample is a dropout when it is NA or outside 50 to 100 % (narrowed to the channel's
+# physical range in the header). An epoch has valid SpO2 when more than half of its samples are
+# not dropouts; dropout samples are left out, and an epoch without valid SpO2 adds nothing to
+# the four numbers and is counted in invalid_min instead. The 50 % floor and the "more than half"
+# rule are choices made for hypnos, not a standard.
+
+# Per-epoch statistics of an oximetry signal, `n` epochs of `spe` samples. Computed once, so that
+# a new analysis window only needs the summary below.
+.hypnos_spo2_epochs <- function(sig, spe, n, lo = 50, hi = 100, valid_share = 0.5, below = 90) {
+  M  <- matrix(sig[seq_len(spe * n)], nrow = spe)      # NA beyond the end of the signal
+  ok <- !is.na(M) & M >= lo & M <= hi
+  M[!ok] <- NA_real_
+  n_ok <- colSums(ok)
+  by_epoch <- function(f) apply(M, 2L, function(x) if (all(is.na(x))) NA_real_ else f(x, na.rm = TRUE))
+  list(
+    valid = n_ok / spe > valid_share,
+    n     = n_ok,
+    sum   = colSums(M, na.rm = TRUE),
+    min   = by_epoch(min),
+    max   = by_epoch(max),
+    below = colSums(M < below, na.rm = TRUE)             # strictly below, so 90 itself is not
+  )
+}
+
+# The summary for a window. `sp` is what hypnos_spo2() stored (NULL: no oximetry channel, and the
+# result is NULL), `stage` the window's stages, `idx` its epoch numbers. A number with no valid
+# SpO2 behind it is NA, never 0.
+.hypnos_spo2_summary <- function(sp, stage, idx, epoch_s = 30) {
+  if (is.null(sp)) return(NULL)
+  asleep <- !is.na(stage) & stage != "W"
+  valid  <- sp$valid[idx]
+  use    <- asleep & valid
+  n      <- sum(sp$n[idx][use])
+  list(
+    channel     = sp$channel,
+    mean        = if (n > 0) sum(sp$sum[idx][use]) / n else NA_real_,
+    min         = if (any(use)) min(sp$min[idx][use]) else NA_real_,
+    max         = if (any(use)) max(sp$max[idx][use]) else NA_real_,
+    t90_min     = if (any(use)) sum(sp$below[idx][use]) * epoch_s / sp$spe / 60 else NA_real_,
+    invalid_min = sum(asleep & !valid) * epoch_s / 60
+  )
+}
+
 # Exact-match regex for a channel label, so prepare_psg() types the channel the user
 # chose however it is named (its defaults would read "SpO2" as EEG, because of "O2").
 .hypnos_exact <- function(label) {
@@ -279,6 +324,29 @@ hypnos_validity <- function() {
   paste0(eeg, ": ", sum(state == "flat"), " flat and ", sum(state == "clipped"), " clipped of ", n,
          " epochs; window epochs ", w[["first"]], " to ", w[["last"]],
          sprintf(" (%.2f h)", (w[["last"]] - w[["first"]] + 1L) * psg$epoch_s / 3600))
+}
+
+hypnos_spo2 <- function(label = NA_character_) {
+  .hypnos$spo2 <- NULL
+  if (is.na(label)) return("no oximetry channel in this file")
+  psg <- .hypnos$psg
+  sig <- psg$edf$signals[[label]]$signal
+  sr  <- psg$channel_map$sample_rate[psg$channel_map$label == label]
+  spe <- round(psg$epoch_s * sr)
+  if (is.null(sig) || length(sr) != 1L || !is.finite(spe) || spe < 1L) {
+    return(paste0(label, ": not used (no samples, or fewer than one per epoch)"))
+  }
+  sh   <- psg$edf$header$sHeaders        # edfReader's own header; read_edf()'s `channels` does not keep the range
+  lo <- 50
+  hi <- 100
+  pmin <- sh$physicalMin[sh$label == label]
+  pmax <- sh$physicalMax[sh$label == label]
+  if (length(pmin) == 1L && is.finite(pmin)) lo <- max(lo, pmin)
+  if (length(pmax) == 1L && is.finite(pmax)) hi <- min(hi, pmax)
+  sp <- .hypnos_spo2_epochs(sig, spe, psg$n_epochs, lo, hi)
+  .hypnos$spo2 <- c(list(channel = label, spe = spe), sp)
+  paste0(label, " @ ", sr, " Hz, valid range ", lo, " to ", hi, ": ", sum(sp$valid), " of ",
+         psg$n_epochs, " epochs have valid SpO2")
 }
 
 hypnos_features <- function() {
@@ -347,6 +415,7 @@ hypnos_metrics <- function(first = NULL, last = NULL, epoch_s = 30) {
 
   stage_chr <- as.character(stages$stage)
   in_win    <- stage_chr[idx]
+  spo2      <- .hypnos_spo2_summary(.hypnos$spo2, in_win, idx, epoch_s)
   res       <- .hypnos_summary(in_win, epoch_s)
   summ      <- res$metrics
   stage_min <- vapply(c("W", "N1", "N2", "N3", "REM"),
@@ -375,6 +444,7 @@ hypnos_metrics <- function(first = NULL, last = NULL, epoch_s = 30) {
     stages        = stage_chr
   )
   out$spectrogram <- .hypnos$spec     # NULL (omitted) if the spectrogram stage was skipped
+  out$spo2        <- spo2             # NULL (omitted) if the file has no oximetry channel
 
   as.character(jsonlite::toJSON(out, auto_unbox = TRUE, na = "null", digits = 4))
 }

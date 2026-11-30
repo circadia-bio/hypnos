@@ -5,7 +5,7 @@ import { initWelcome } from './welcome.js';
 import { initSettings } from './settings.js';
 import { initTheme } from './theme.js';
 import { VERSION, STAGE } from './version.js';
-import { readHeaderInfo, resolveChannels, clockTime } from './channels.js';
+import { readHeaderInfo, resolveChannels, clockTime, pickSpo2 } from './channels.js';
 import { extractChannels } from './edf.js';
 
 // ── Config ────────────────────────────────────────────────────────────────
@@ -45,11 +45,20 @@ const METRICS = [
   ['pct_n2',      'N2',                     '% TST', 'bi-circle-fill', 'N2'],
   ['pct_n3',      'N3',                     '% TST', 'bi-circle-fill', 'N3'],
   ['pct_rem',     'REM',                    '% TST', 'bi-circle-fill', 'REM'],
+  // over staged sleep with valid SpO2; only when the file has an oximetry channel
+  ['spo2_mean',   'SpO2 mean',              '%',     'bi-lungs-fill'],
+  ['spo2_min',    'SpO2 minimum',           '%',     'bi-lungs-fill'],
+  ['spo2_max',    'SpO2 maximum',           '%',     'bi-lungs-fill'],
+  ['t90_min',     'Time below 90 %',        'min',   'bi-droplet-half'],
 ];
 
 // Metrics that show "Not observed" when null (no REM or no N3 epoch in the window); any other
 // null metric is left off the page, as before.
 const SHOW_WHEN_ABSENT = new Set(['rem_lat_min', 'sws_lat_min']);
+
+// The SpO2 cards: with an oximetry channel but no valid SpO2 in staged sleep they say so. Without
+// a channel they are not shown at all, because a missing channel is not a finding.
+const SPO2_KEYS = new Set(['spo2_mean', 'spo2_min', 'spo2_max', 't90_min']);
 
 // ── DOM ───────────────────────────────────────────────────────────────────
 const $ = (sel) => document.querySelector(sel);
@@ -97,6 +106,7 @@ const PIPELINE = [
   ['Loading channels',            () => `hypnos_read("${EDF_PATH}")`],
   ['Segmenting epochs',           (c) => `hypnos_segment(${rStr(c.eeg)}, ${rStr(c.eog)}, ${rStr(c.emg)})`],
   ['Checking signal validity',    () => 'hypnos_validity()'],
+  ['Reading SpO2',                (c) => `hypnos_spo2(${rStr(c.spo2)})`],
   // preprocess_psg() omitted: stage_epochs() applies its own 0.4-30 Hz bandpass and
   // 100 Hz resample, and the full-night filtfilt passes are very slow in WASM.
   // Re-add (ideally after downsampling) when band power or event detection is added.
@@ -292,9 +302,11 @@ async function runPipeline() {
   setStatus('Analysing recording');
   const ch = resolveChannels(fileInfo, settings);
   if (!ch.eeg) throw new Error('No EEG channel was recognised in this file. Choose one in Analysis settings.');
-  log(`Channels (${fileInfo.ns} in file): EEG ${ch.eeg}, EOG ${ch.eog ?? 'none'}, EMG ${ch.emg ?? 'none'}`);
+  const spo2 = pickSpo2(fileInfo);                      // oximetry: the first SpO2 label, unless it is one of the above
+  ch.spo2 = spo2 && !Object.values(ch).includes(spo2) ? spo2 : null;
+  log(`Channels (${fileInfo.ns} in file): EEG ${ch.eeg}, EOG ${ch.eog ?? 'none'}, EMG ${ch.emg ?? 'none'}, SpO2 ${ch.spo2 ?? 'none'}`);
 
-  const wanted = [...new Set([ch.eeg, ch.eog, ch.emg].filter(Boolean))];
+  const wanted = [...new Set([ch.eeg, ch.eog, ch.emg, ch.spo2].filter(Boolean))];
   const reduced = await extractChannels(currentFile, wanted, {
     onProgress: (pct) => {
       setStatus(`Step 1 of ${STEP_TOTAL}: Extracting channels ${Math.round(pct * 100)}%`);
@@ -388,17 +400,20 @@ function render(data, fresh = true) {
   // Metric cards
   const grid = $('#metrics-grid');
   grid.innerHTML = '';
+  const metrics = data.spo2
+    ? { ...data.metrics, spo2_mean: data.spo2.mean, spo2_min: data.spo2.min, spo2_max: data.spo2.max, t90_min: data.spo2.t90_min }
+    : data.metrics;
   for (const [key, label, unit, icon, stage] of METRICS) {
-    const value = data.metrics[key];
+    const value = metrics[key];
     const absent = value === null || value === undefined;
-    if (absent && !SHOW_WHEN_ABSENT.has(key)) continue;
+    if (absent && !SHOW_WHEN_ABSENT.has(key) && !(SPO2_KEYS.has(key) && data.spo2)) continue;
     const card = document.createElement('div');
     card.className = 'marker';
     const tint = stage ? ` style="color:var(${STAGE_VAR[stage]})"` : '';
     card.innerHTML =
       `<p class="marker-label"><i class="bi ${icon}"${tint}></i>${label}</p>` +
       (absent
-        ? '<p class="marker-value"><span class="marker-unit" style="margin-left:0">Not observed</span></p>'
+        ? `<p class="marker-value"><span class="marker-unit" style="margin-left:0">${SPO2_KEYS.has(key) ? 'No valid SpO2' : 'Not observed'}</span></p>`
         : `<p class="marker-value">${fmt(value)}<span class="marker-unit">${unit}</span></p>`);
     grid.appendChild(card);
   }
@@ -417,6 +432,10 @@ function render(data, fresh = true) {
     (clock ? ` Clock time ${clock.start} to ${clock.end}.` : '') +
     (outside > 0.005 ? ` ${outside.toFixed(2)} h outside it are left out.` : '') +
     (noSignal > 0 ? ` ${Math.round(noSignal)} min inside it have no valid EEG and are not staged.` : '') +
+    (data.spo2
+      ? ` SpO2 from ${data.spo2.channel}, over staged sleep` +
+        (data.spo2.invalid_min > 0 ? `; ${fmt(data.spo2.invalid_min)} min of it have no valid SpO2 and are left out.` : '.')
+      : '') +
     (data.summary_engine ? ` Summary: ${data.summary_engine}.` : '');
 
   // Stage composition, over the analysis window
@@ -668,11 +687,18 @@ $('#dl-metrics').addEventListener('click', () => {
     no_signal_min: last.no_signal_min,
     window_start_clock: windowClock(last)?.start,
     window_end_clock: windowClock(last)?.end,
+    spo2_channel: last.spo2?.channel,
+    spo2_mean: last.spo2?.mean,
+    spo2_min: last.spo2?.min,
+    spo2_max: last.spo2?.max,
+    t90_min: last.spo2?.t90_min,
+    spo2_invalid_min: last.spo2?.invalid_min,
   };
   const keys = Object.keys(row);
   // A metric that was not observed is NA, not blank; so are package and engine versions that are not known
   const naKeys = new Set([...Object.keys(last.metrics), 'model_key', 'mrpheus_version', 'hypnor_version',
-                         'webr_version', 'window_start_clock', 'window_end_clock']);
+                         'webr_version', 'window_start_clock', 'window_end_clock', 'spo2_channel', 'spo2_mean',
+                         'spo2_min', 'spo2_max', 't90_min', 'spo2_invalid_min']);
   download('hypnos_metrics.csv', `${keys.join(',')}\n${keys.map((k) => row[k] ?? (naKeys.has(k) ? 'NA' : '')).join(',')}\n`);
 });
 
